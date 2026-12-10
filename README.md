@@ -1191,3 +1191,448 @@ La práctica integra servicios distribuidos mediante Kubernetes y una arquitectu
 Durante la implementación se resolvieron problemas de puertos ocupados, conectividad del API Server, descarga de dependencias Docker, sondas de RabbitMQ y acceso externo a la API.
 
 El siguiente objetivo es completar las pruebas de carga y resiliencia, validar la integridad de los documentos y recopilar las evidencias necesarias para la evaluación final.
+---
+
+# 26. Apagado seguro del entorno
+
+Una vez finalizadas las pruebas, no es necesario eliminar el clúster Kubernetes para apagar la máquina virtual o la computadora.
+
+El clúster Kind puede conservarse para continuar trabajando posteriormente.
+
+## 26.1 Verificar el estado antes de apagar
+
+Comprobar los nodos:
+
+```bash
+kubectl get nodes
+```
+
+Comprobar los Pods:
+
+```bash
+kubectl get pods -n so2-capstone -o wide
+```
+
+Comprobar los PVC:
+
+```bash
+kubectl get pvc -n so2-capstone
+```
+
+Comprobar RabbitMQ:
+
+```bash
+kubectl get endpoints rabbitmq-service -n so2-capstone
+```
+
+Se recomienda verificar que los servicios estén funcionando y que no existan procesos de pruebas de carga en ejecución.
+
+## 26.2 Respaldar las configuraciones de Kubernetes
+
+Crear una carpeta para los respaldos:
+
+```bash
+mkdir -p ~/respaldo-capstone
+```
+
+Guardar los recursos del namespace:
+
+```bash
+kubectl get all -n so2-capstone -o yaml \
+  > ~/respaldo-capstone/recursos.yaml
+```
+
+Guardar la configuración de los PVC:
+
+```bash
+kubectl get pvc -n so2-capstone -o yaml \
+  > ~/respaldo-capstone/pvc.yaml
+```
+
+Guardar los nodos:
+
+```bash
+kubectl get nodes -o yaml \
+  > ~/respaldo-capstone/nodos.yaml
+```
+
+**Importante:** estos archivos respaldan definiciones y configuraciones de Kubernetes, pero no contienen una copia completa de los documentos almacenados en MinIO ni de los datos internos de RabbitMQ. Para proteger esos datos se requiere un respaldo específico de los volúmenes o de los objetos almacenados.
+
+## 26.3 Apagar el entorno
+
+Después de comprobar que las pruebas finalizaron:
+
+1. Detener los comandos `kubectl port-forward` presionando `Ctrl + C` en las terminales correspondientes.
+2. Cerrar las terminales de pruebas.
+3. Apagar Ubuntu desde el sistema operativo.
+4. Apagar la máquina virtual desde VMware.
+5. Finalmente, apagar la computadora si es necesario.
+
+No ejecutar `kind delete cluster` para realizar un apagado normal.
+
+---
+
+# 27. Recuperación del proyecto después de apagar la computadora
+
+Cuando se vuelva a encender el equipo, se recomienda seguir este procedimiento.
+
+## 27.1 Encender la máquina virtual
+
+Iniciar VMware y encender la máquina virtual Ubuntu 24.04.
+
+Comprobar que Docker esté disponible:
+
+```bash
+docker --version
+```
+
+Comprobar el estado de Docker:
+
+```bash
+sudo systemctl status docker
+```
+
+Si Docker está detenido, iniciarlo:
+
+```bash
+sudo systemctl start docker
+```
+
+## 27.2 Comprobar los contenedores de Kind
+
+Consultar los contenedores:
+
+```bash
+docker ps -a
+```
+
+Identificar los tres nodos:
+
+- `so2-capstone-control-plane`
+- `so2-capstone-worker`
+- `so2-capstone-worker2`
+
+Si los contenedores existen, pero aparecen detenidos, iniciarlos:
+
+```bash
+docker start so2-capstone-control-plane so2-capstone-worker so2-capstone-worker2
+```
+
+Este comando solamente debe ejecutarse cuando los tres contenedores estén detenidos. Si ya están activos, no es necesario.
+
+**No ejecutar `kind create cluster` si el clúster ya existe.**
+
+## 27.3 Verificar el clúster Kubernetes
+
+Consultar los clústeres Kind:
+
+```bash
+kind get clusters
+```
+
+Consultar los nodos:
+
+```bash
+kubectl get nodes -o wide
+```
+
+Esperar a que los nodos estén disponibles:
+
+```bash
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
+```
+
+Resultado esperado:
+
+- `so2-capstone-control-plane`: Ready
+- `so2-capstone-worker`: Ready
+- `so2-capstone-worker2`: Ready
+
+Si Kubernetes no responde, revisar los registros del control plane:
+
+```bash
+docker logs so2-capstone-control-plane --tail 80
+```
+
+## 27.4 Verificar los servicios del proyecto
+
+Consultar los Pods:
+
+```bash
+kubectl get pods -n so2-capstone -o wide
+```
+
+Consultar los Deployments:
+
+```bash
+kubectl get deployments -n so2-capstone
+```
+
+Consultar los servicios:
+
+```bash
+kubectl get svc -n so2-capstone
+```
+
+Esperar a que los Pods estén disponibles:
+
+```bash
+kubectl wait --for=condition=Ready pod --all \
+  -n so2-capstone --timeout=300s
+```
+
+Este comando puede finalizar con error si algún Pod tiene problemas de arranque. En ese caso, revisar el Pod afectado antes de modificar recursos.
+
+## 27.5 Verificar RabbitMQ
+
+Comprobar el Deployment:
+
+```bash
+kubectl rollout status deployment/rabbitmq \
+  -n so2-capstone --timeout=300s
+```
+
+Comprobar el Pod:
+
+```bash
+kubectl get pods -n so2-capstone -l app=rabbitmq
+```
+
+Comprobar los endpoints:
+
+```bash
+kubectl get endpoints rabbitmq-service -n so2-capstone
+```
+
+El servicio debe mostrar una dirección IP y los puertos AMQP `5672` y de administración `15672`.
+
+## 27.6 Recuperar el acceso a la API
+
+Abrir una primera terminal y ejecutar:
+
+```bash
+kubectl port-forward -n so2-capstone \
+  svc/api-producer-service 8081:80
+```
+
+Mantener esa terminal abierta.
+
+En una segunda terminal comprobar:
+
+```bash
+curl -i http://localhost:8081/health
+```
+
+Resultado esperado:
+
+```text
+HTTP/1.1 200 OK
+```
+
+Consultar también el estado:
+
+```bash
+curl -i http://localhost:8081/orders/status
+```
+
+Si ambos endpoints responden correctamente, se puede continuar con las pruebas funcionales.
+
+---
+
+# 28. Procedimiento de recuperación ante errores
+
+Si después de encender la computadora algún servicio no funciona, no eliminar inmediatamente el clúster.
+
+Primero identificar el problema.
+
+## 28.1 Revisar todos los Pods
+
+```bash
+kubectl get pods -n so2-capstone -o wide
+```
+
+Identificar estados como:
+
+- `Pending`
+- `ContainerCreating`
+- `CrashLoopBackOff`
+- `ImagePullBackOff`
+- `Error`
+
+## 28.2 Revisar eventos
+
+```bash
+kubectl get events -n so2-capstone \
+  --sort-by='.lastTimestamp'
+```
+
+## 28.3 Revisar logs de RabbitMQ
+
+```bash
+kubectl logs -n so2-capstone deployment/rabbitmq --tail=80
+```
+
+## 28.4 Revisar información del Pod RabbitMQ
+
+```bash
+kubectl describe pod -n so2-capstone -l app=rabbitmq
+```
+
+Comprobar especialmente:
+
+- Estado del contenedor.
+- Número de reinicios.
+- Eventos de Kubernetes.
+- Sondas de salud.
+- Recursos asignados.
+- Montaje del PVC.
+
+## 28.5 Revisar logs de los Workers
+
+```bash
+kubectl logs -n so2-capstone \
+  -l app=worker-consumer --tail=40 --prefix
+```
+
+Buscar errores de conexión con RabbitMQ y confirmar si los consumidores pueden recibir mensajes.
+
+## 28.6 Revisar los logs de la API
+
+```bash
+kubectl logs -n so2-capstone \
+  -l app=api-producer --tail=40 --prefix
+```
+
+Comprobar si existen errores de conexión con RabbitMQ o MinIO.
+
+**Importante:** no eliminar los PVC ni reconstruir el clúster como primera solución. Primero identificar la causa del error.
+
+---
+
+# 29. Verificación de la configuración de RabbitMQ
+
+Durante la práctica se presentaron problemas con las sondas de salud de RabbitMQ, por lo que se ajustó la configuración para comprobar la disponibilidad del puerto AMQP.
+
+Consultar la configuración activa:
+
+```bash
+kubectl describe pod -n so2-capstone -l app=rabbitmq
+```
+
+La configuración aplicada al Deployment utiliza sondas TCP sobre el puerto `5672`:
+
+```yaml
+startupProbe:
+  tcpSocket:
+    port: 5672
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 60
+
+readinessProbe:
+  tcpSocket:
+    port: 5672
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+livenessProbe:
+  tcpSocket:
+    port: 5672
+  initialDelaySeconds: 60
+  periodSeconds: 20
+  timeoutSeconds: 5
+  failureThreshold: 3
+```
+
+**Importante:** comprobar que `k8s/03-rabbitmq.yaml` tenga la misma configuración activa. Si el manifiesto conserva las sondas anteriores, actualizarlo antes de volver a aplicar los manifiestos, para evitar que una aplicación posterior restaure la configuración antigua.
+
+No modificar ni eliminar el PVC `rabbitmq-pvc` durante esta recuperación.
+
+---
+
+# 30. Limpieza completa del clúster
+
+La eliminación del clúster es una operación de limpieza definitiva y no forma parte del apagado normal del equipo.
+
+## 30.1 ¿Cuándo utilizarla?
+
+Ejecutar la eliminación únicamente cuando:
+
+- La práctica haya terminado definitivamente.
+- Ya no se necesite presentar el entorno desplegado.
+- Se hayan guardado los archivos y evidencias.
+- Se hayan respaldado los datos persistentes que se deseen conservar.
+- Se tenga la autorización para eliminar el entorno.
+
+## 30.2 Comprobar el clúster antes de eliminarlo
+
+```bash
+kind get clusters
+```
+
+Debe aparecer:
+
+```text
+so2-capstone
+```
+
+## 30.3 Eliminar el clúster
+
+```bash
+kind delete cluster --name so2-capstone
+```
+
+Este comando elimina los nodos del clúster Kind y los recursos Kubernetes asociados.
+
+**Advertencia:** los datos de los volúmenes asociados pueden perderse. No debe utilizarse para reiniciar servicios ni para solucionar problemas menores.
+
+## 30.4 Comprobar la eliminación
+
+```bash
+kind get clusters
+```
+
+Consultar los contenedores:
+
+```bash
+docker ps -a
+```
+
+---
+
+# 31. Checklist de inicio para el día de la presentación
+
+Antes de comenzar la demostración, comprobar los siguientes puntos:
+
+| Verificación | Comando | Resultado esperado |
+|---|---|---|
+| Docker activo | `docker ps` | Contenedores disponibles |
+| Clúster existente | `kind get clusters` | so2-capstone |
+| Nodos | `kubectl get nodes` | 3 nodos Ready |
+| Pods | `kubectl get pods -n so2-capstone` | Todos disponibles |
+| API | `curl -i http://localhost:8081/health` | HTTP 200 |
+| RabbitMQ | `kubectl get endpoints rabbitmq-service -n so2-capstone` | Endpoint disponible |
+| MinIO | `kubectl get pods -n so2-capstone -l app=minio` | Pod Running |
+| Jaeger | `kubectl get pods -n so2-capstone -l app=jaeger` | Pod Running |
+| Workers | `kubectl get pods -n so2-capstone -l app=worker-consumer` | Réplicas disponibles |
+| Estado de órdenes | `curl -i http://localhost:8081/orders/status` | Respuesta HTTP satisfactoria |
+
+La prueba de carga debe ejecutarse únicamente después de verificar que la API, RabbitMQ y los consumidores estén disponibles.
+
+---
+
+# 32. Recomendación final de mantenimiento
+
+Para conservar el entorno de trabajo:
+
+1. Mantener el clúster Kind mientras la práctica siga en desarrollo.
+2. No ejecutar `kind delete cluster` cada vez que se apague la computadora.
+3. Conservar los manifiestos YAML y las imágenes Docker.
+4. Respaldar los datos persistentes de MinIO y RabbitMQ.
+5. Verificar los nodos y Pods después de iniciar la máquina virtual.
+6. Comprobar RabbitMQ antes de ejecutar pruebas de carga.
+7. Mantener disponible el `port-forward` durante las pruebas.
+8. Guardar las evidencias de funcionamiento para la exposición.
+
+**Conclusión:** el apagado normal de la computadora no requiere eliminar el clúster. Al volver a iniciar Ubuntu, Docker y los nodos Kind, se debe comprobar el estado de Kubernetes y recuperar los servicios que lo necesiten. De esta manera se evita reconstruir el entorno innecesariamente y se protege la información persistente del proyecto.
