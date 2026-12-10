@@ -8,6 +8,7 @@
 **Entorno:** Ubuntu 24.04 sobre VMware  
 **Orquestador:** Kubernetes mediante Kind  
 **Clúster:** `so2-capstone`
+**EQUIPO 3**
 
 ---
 
